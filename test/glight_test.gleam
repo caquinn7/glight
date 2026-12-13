@@ -383,6 +383,76 @@ pub fn formatter_exceptions_preserve_diagnostic_text_and_json_format_test() {
   })
 }
 
+pub fn malformed_events_and_configs_do_not_crash_formatter_fallback_test() {
+  use _fixture <- otp_helpers.with_outputs(glight.Debug)
+  set_custom_json_keys("severity")
+
+  let event_cases = [
+    #(otp_helpers.MissingMsg, "[EROR] ", "error", "undefined"),
+    #(otp_helpers.MissingLevel, "[UNKN] ", "unknown", "fallback_reason"),
+    #(otp_helpers.UnsupportedLevel, "[UNKN] ", "all", "all_level_msg"),
+    #(otp_helpers.NonAtomLevel, "[UNKN] ", "unknown", "fallback_reason"),
+    #(otp_helpers.BadMeta, "[EROR] ", "error", "fallback_reason"),
+    #(otp_helpers.BadTime, "[EROR] ", "error", "fallback_reason"),
+    #(otp_helpers.OutOfRangeTime, "[EROR] ", "error", "fallback_reason"),
+    #(otp_helpers.NonMapEvent, "[UNKN] ", "unknown", "bad_event"),
+  ]
+
+  event_cases
+  |> list.each(fn(event_case) {
+    let #(variant, console_level, json_level, expected_msg) = event_case
+    let formatted_outputs =
+      variant
+      |> otp_helpers.malformed_event_variant
+      |> otp_helpers.format_event
+
+    assert list.length(formatted_outputs) == 3
+
+    formatted_outputs
+    |> list.each(fn(formatted_output) {
+      let #(is_json, text) = formatted_output
+      case is_json {
+        True -> {
+          let assert [log] = parse_json_lines(text)
+          assert_keys(log, ["message", "severity", "ts"])
+          assert json_field(log, "severity") == json_level
+          assert json_field(log, "message") == expected_msg
+          log
+          |> json_field("ts")
+          |> assert_timestamp
+        }
+        False -> {
+          assert_contains(text, console_level)
+          assert_contains(text, expected_msg)
+        }
+      }
+    })
+  })
+
+  let malformed = otp_helpers.malformed_event()
+
+  [
+    otp_helpers.EmptyConfig,
+    otp_helpers.BadColorConfig,
+    otp_helpers.NonMapConfig,
+  ]
+  |> list.each(fn(config) {
+    let text = otp_helpers.format_with_config(malformed, config)
+    assert_contains(text, "[EROR] ")
+    assert_contains(text, "fallback_reason")
+  })
+
+  let file_text =
+    otp_helpers.format_with_config(malformed, otp_helpers.MinimalFileConfig)
+  let assert [file_log] = parse_json_lines(file_text)
+  assert_keys(file_log, ["level", "msg", "time"])
+  assert json_field(file_log, "level") == "error"
+  assert json_field(file_log, "msg") == "fallback_reason"
+  file_log
+  |> json_field("time")
+  |> assert_timestamp
+}
+
 pub fn assertion_failures_restore_logger_state_and_remove_files_test() {
   let before = otp_helpers.logger_state()
   let assert Error(failure) =

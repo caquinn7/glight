@@ -135,11 +135,49 @@ format(Event, Config) ->
     do_format(Event, Config)
   catch
     _:_ ->
-      % Keep the original diagnostic, and keep JSON destinations as JSON even
-      % if a native formatter or Unicode conversion unexpectedly fails.
-      Message = unicode:characters_to_binary(io_lib:format("~tp", [maps:get(msg, Event)])),
-      format_message(Event, Config, Message)
+      format_fallback(Event, Config)
   end.
+
+format_fallback(Event, Config) ->
+  % Keep the original diagnostic, and keep JSON destinations as JSON even
+  % if native formatting, Unicode conversion, or event/config fields fail.
+  RawMsg =
+    case is_map(Event) of
+      true -> maps:get(msg, Event, undefined);
+      false -> Event
+    end,
+  Message =
+    case unicode:characters_to_binary(io_lib:format("~tp", [RawMsg])) of
+      Bin when is_binary(Bin) -> Bin;
+      _ -> <<"<unformattable log message>">>
+    end,
+  ConfigMap =
+    case is_map(Config) of
+      true -> Config;
+      false -> #{}
+    end,
+  case maps:get(target, ConfigMap, console) of
+    file ->
+      JsonTimeKey = maps:get(json_time_key, ConfigMap, <<"time">>),
+      JsonMsgKey = maps:get(json_msg_key, ConfigMap, <<"msg">>),
+      JsonLevelKey = maps:get(json_level_key, ConfigMap, <<"level">>),
+      Data = #{JsonTimeKey => timestamp_json(timestamp(Event)),
+               JsonMsgKey => Message,
+               JsonLevelKey => safe_level_binary(Event)},
+      [safe_json_encode(Data), $\n];
+    _ ->
+      Level =
+        case is_map(Event) of
+          true -> maps:get(level, Event, undefined);
+          false -> undefined
+        end,
+      [timestamp(Event), format_level(Level, ConfigMap), Message, $\n]
+  end.
+
+safe_level_binary(#{level := Level}) when is_atom(Level) ->
+  atom_to_binary(Level, utf8);
+safe_level_binary(_) ->
+  <<"unknown">>.
 
 do_format(Event = #{msg := {report, #{<<"msg">> := Msg} = Report}}, Config)
   when is_binary(Msg) ->
@@ -256,10 +294,8 @@ format_pretty_kv(Other, _IsColor) ->
   io_lib:format("~p", [Other]).
 
 format_level(Level, Config) ->
-  IsColor = maps:get(is_color, Config, false),
+  IsColor = maps:get(is_color, Config, false) =:= true,
   case Level of
-    undefined ->
-      gray(" [UNKN] ", IsColor);
     debug ->
       purple(" [DEBG] ", IsColor);
     info ->
@@ -275,7 +311,9 @@ format_level(Level, Config) ->
     alert ->
       " " ++ bright_red("[ALRT]", IsColor) ++ " ";
     emergency ->
-      " " ++ bright_red("[EMRG]", IsColor) ++ " "
+      " " ++ bright_red("[EMRG]", IsColor) ++ " ";
+    _ ->
+      gray(" [UNKN] ", IsColor)
   end.
 
 format_datastring(K, V, IsColor) when is_list(K), is_list(V) ->
@@ -365,13 +403,26 @@ bright_red(Str, IsColor) ->
   end.
 
 timestamp(Event) ->
-  Meta = maps:get(meta, Event, #{}),
-  TimeMicros = maps:get(time, Meta, erlang:system_time(microsecond)),
-    {{Year, Month, Day}, {Hour, Min, Sec}} = 
+  TimeMicros =
+    case Event of
+      #{meta := #{time := Time}} when is_integer(Time) ->
+        Time;
+      _ ->
+        erlang:system_time(microsecond)
+    end,
+  try
+    format_timestamp(TimeMicros)
+  catch
+    _:_ ->
+      format_timestamp(erlang:system_time(microsecond))
+  end.
+
+format_timestamp(TimeMicros) ->
+  {{Year, Month, Day}, {Hour, Min, Sec}} =
     calendar:system_time_to_local_time(TimeMicros, microsecond),
-    % Format as: 2025-10-11 01:18:16
-    io_lib:format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B", 
-                  [Year, Month, Day, Hour, Min, Sec]).
+  % Format as: 2025-10-11 01:18:16
+  io_lib:format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B",
+                [Year, Month, Day, Hour, Min, Sec]).
 
 
 timestamp_json(Timestamp) ->

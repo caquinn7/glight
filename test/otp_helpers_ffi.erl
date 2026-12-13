@@ -3,6 +3,7 @@
 -export([with_outputs/2, read_outputs/1, configuration/0, log_domain_error/1,
          log_progress/1, without_primary_filters/1, crash/0, supervisor_failure/0,
          metadata_keys/1, log_native/1, log_bad_unicode/0, malformed_event/0,
+         malformed_event_variant/1, format_with_config/2,
          render_native/1, format_event/1, decode_json/1, logger_state/0,
          catch_failure/1, remember_directory/1, remembered_directory/0,
          adding_handler/1, log/2, init/1, start_failing_child/0]).
@@ -151,6 +152,35 @@ log_bad_unicode() ->
 malformed_event() ->
   #{level => error, msg => fallback_reason, meta => #{time => erlang:system_time(microsecond)}}.
 
+malformed_event_variant(missing_msg) ->
+  #{level => error, meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(missing_level) ->
+  #{msg => fallback_reason, meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(unsupported_level) ->
+  #{level => all, msg => {string, <<"all_level_msg">>},
+    meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(non_atom_level) ->
+  #{level => 123, msg => fallback_reason, meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(bad_meta) ->
+  #{level => error, msg => fallback_reason, meta => bad_meta};
+malformed_event_variant(bad_time) ->
+  #{level => error, msg => fallback_reason, meta => #{time => bad_time}};
+malformed_event_variant(out_of_range_time) ->
+  #{level => error, msg => fallback_reason,
+    meta => #{time => -9999999999999999999999}};
+malformed_event_variant(non_map_event) ->
+  bad_event.
+
+format_with_config(Event, Variant) ->
+  Config =
+    case Variant of
+      empty_config -> #{};
+      minimal_file_config -> #{target => file};
+      bad_color_config -> #{target => console, is_color => yes};
+      non_map_config -> bad_config
+    end,
+  to_utf8_binary(glight_ffi:format(Event, Config)).
+
 render_native(Event) ->
   try
     Rendered = logger_formatter:format(Event, #{template => [msg], single_line => false}),
@@ -163,8 +193,13 @@ render_native(Event) ->
 
 format_event(Event) ->
   [{maps:get(target, Config) =:= file,
-    iolist_to_binary(glight_ffi:format(Event, Config))}
+    to_utf8_binary(glight_ffi:format(Event, Config))}
    || #{formatter := {glight_ffi, Config}} <- output_handlers()].
+
+to_utf8_binary(Chardata) ->
+  case unicode:characters_to_binary(Chardata) of
+    Bin when is_binary(Bin) -> Bin
+  end.
 
 decode_json(Line) ->
   try jsx:decode(Line, [return_maps]) of

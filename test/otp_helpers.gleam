@@ -160,10 +160,40 @@ pub fn log_native(message: NativeMessage) -> Nil
 @external(erlang, "otp_helpers_ffi", "log_bad_unicode")
 pub fn log_bad_unicode() -> NativeEvent
 
+/// Malformed event shapes used to verify `glight_ffi:format/2` fallback safety.
+pub type MalformedEvent {
+  MissingMsg
+  MissingLevel
+  UnsupportedLevel
+  NonAtomLevel
+  BadMeta
+  BadTime
+  OutOfRangeTime
+  NonMapEvent
+}
+
+/// Incomplete or invalid formatter config shapes used to verify fallback safety.
+pub type MalformedConfig {
+  EmptyConfig
+  MinimalFileConfig
+  BadColorConfig
+  NonMapConfig
+}
+
 /// Builds an error event with an invalid message shape that makes OTP's
 /// formatter raise. The event is returned without being logged.
 @external(erlang, "otp_helpers_ffi", "malformed_event")
 pub fn malformed_event() -> NativeEvent
+
+/// Builds a malformed event fixture for testing formatter fallback resilience.
+/// The event is returned without being logged.
+@external(erlang, "otp_helpers_ffi", "malformed_event_variant")
+pub fn malformed_event_variant(variant: MalformedEvent) -> NativeEvent
+
+/// Formats an event directly with `glight_ffi:format/2` using a malformed or
+/// incomplete formatter config fixture.
+@external(erlang, "otp_helpers_ffi", "format_with_config")
+pub fn format_with_config(event: NativeEvent, config: MalformedConfig) -> String
 
 /// Renders an event with OTP's message-only, multiline formatter and converts
 /// the result to UTF-8. Returns an error description if formatting raises or
