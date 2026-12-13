@@ -529,6 +529,47 @@ pub fn structured_messages_preserve_custom_json_keys_and_fields_test() {
   })
 }
 
+pub fn json_envelope_keys_take_precedence_over_user_fields_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  glight.logger()
+  |> glight.with("level", "debug")
+  |> glight.with("time", "1999-01-01 00:00:00")
+  |> glight.with("request_id", "r1")
+  |> glight.error("real_default_error")
+
+  set_custom_json_keys("severity")
+  glight.logger()
+  |> glight.with("severity", "debug")
+  |> glight.with("ts", "1999-01-01 00:00:00")
+  |> glight.with("message", "spoofed_message")
+  |> glight.with("request_id", "r2")
+  |> glight.error("real_custom_error")
+
+  let output = otp_helpers.read_outputs(fixture)
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let assert [default_log, custom_log] = parse_json_lines(text)
+
+    assert_keys(default_log, ["level", "msg", "request_id", "time"])
+    assert json_field(default_log, "level") == "error"
+    assert json_field(default_log, "msg") == "real_default_error"
+    assert json_field(default_log, "request_id") == "r1"
+    let default_time = json_field(default_log, "time")
+    assert default_time != "1999-01-01 00:00:00"
+    assert_timestamp(default_time)
+
+    assert_keys(custom_log, ["message", "request_id", "severity", "ts"])
+    assert json_field(custom_log, "severity") == "error"
+    assert json_field(custom_log, "message") == "real_custom_error"
+    assert json_field(custom_log, "request_id") == "r2"
+    let custom_time = json_field(custom_log, "ts")
+    assert custom_time != "1999-01-01 00:00:00"
+    assert_timestamp(custom_time)
+  })
+}
+
 pub fn enabling_colors_adds_ansi_sequences_to_console_output_test() {
   use fixture <- otp_helpers.with_outputs(glight.Debug)
 

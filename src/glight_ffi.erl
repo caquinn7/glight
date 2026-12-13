@@ -239,9 +239,10 @@ format_json(Event = #{level := Level},
             #{json_time_key := JsonTimeKey,
               json_msg_key := JsonMsgKey,
               json_level_key := JsonLevelKey}, Message, Fields) ->
-  Data = maps:merge(#{JsonTimeKey => timestamp_json(timestamp(Event)),
-                      JsonMsgKey => Message,
-                      JsonLevelKey => atom_to_binary(Level, utf8)}, Fields),
+  Envelope = #{JsonTimeKey => timestamp_json(timestamp(Event)),
+               JsonMsgKey => Message,
+               JsonLevelKey => atom_to_binary(Level, utf8)},
+  Data = maps:merge(Fields, Envelope),
   [safe_json_encode(Data), $\n].
 
 %% Safe JSON encoding wrapper with original data
