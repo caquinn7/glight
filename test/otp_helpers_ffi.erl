@@ -13,7 +13,11 @@
 %% OTP fixtures only. Test cases, expectations, and assertions are in Gleam.
 with_outputs(Level, Fun) ->
   with_logger(fun() ->
-    TempRoot = case os:getenv("TMPDIR") of false -> "/tmp"; Root -> Root end,
+    TempRoot = case os:getenv("TMPDIR") of
+                 false -> "/tmp";
+                 "" -> "/tmp";
+                 Root -> Root
+               end,
     Dir = filename:join(TempRoot, "glight-otp-" ++ os:getpid() ++ "-" ++
                                  integer_to_list(erlang:unique_integer([positive]))),
     ok = file:make_dir(Dir),

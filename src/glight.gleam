@@ -97,8 +97,8 @@ pub fn debug(logger: LoggerContext, message: String) -> LoggerContext {
 @external(erlang, "glight_ffi", "configure")
 fn erlang_configure(transports: List(Transport)) -> Nil
 
-/// Configure the Erlang logger with provided transports and set the logging
-/// level to `Info`.
+/// Configure the Erlang logger with the provided transports while preserving
+/// the existing primary logging level.
 ///
 pub fn configure(transports: List(Transport)) -> Nil {
   erlang_configure(transports)

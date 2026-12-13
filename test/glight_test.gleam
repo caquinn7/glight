@@ -309,7 +309,7 @@ pub fn native_messages_preserve_unicode_and_render_erlang_terms_test() {
     ),
     NativeCase(
       otp_helpers.NestedFormat(unicode),
-      Contains("format reason={nested,"),
+      Exact("format reason={nested,[one,#{two => three}]}\n" <> unicode),
     ),
     NativeCase(otp_helpers.NestedReport, Contains("nested_reason")),
     NativeCase(otp_helpers.ProplistReport, Contains("proplist_reason")),
