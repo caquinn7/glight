@@ -168,13 +168,15 @@ pub fn otp_failure_domains_pass_and_progress_reports_are_suppressed_test() {
 
   assert primary.level == glight.Debug
   assert primary.default_action == "log"
-  assert list.contains(primary.filter_names, "progress_filter")
+  assert primary.filter_names == ["progress_filter"]
   assert !list.contains(primary.filter_names, "domain")
   assert list.length(handlers) == 3
 
   handlers
   |> list.each(fn(handler) {
-    assert handler == primary
+    assert handler.level == primary.level
+    assert handler.default_action == primary.default_action
+    assert handler.filter_names == ["progress_filter", "glight_report"]
   })
 
   otp_helpers.log_domain_error(otp_helpers.OtpSasl)
@@ -201,6 +203,63 @@ pub fn otp_failure_domains_pass_and_progress_reports_are_suppressed_test() {
   |> list.each(fn(text) {
     let logs = parse_json_lines(text)
     assert list.length(logs) == 2
+  })
+}
+
+pub fn glight_report_filter_stays_scoped_to_glight_handlers_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  let observed =
+    otp_helpers.observe_glight_report("isolated_glight_report", fn() {
+      glight.logger()
+      |> glight.with("scope", "handler")
+      |> glight.info("isolated_glight_report")
+    })
+
+  assert !list.contains(
+    otp_helpers.metadata_keys(observed),
+    "glight_report_without_callback",
+  )
+
+  otp_helpers.log_native(otp_helpers.DefaultCallback)
+
+  let output = otp_helpers.read_outputs(fixture)
+  assert_contains(output.console, "[INFO] isolated_glight_report")
+  assert_contains(output.console, "||- scope: handler")
+  assert_contains(output.console, "explicit_default_callback")
+  assert_contains(output.console, "cb_detail")
+
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let assert [structured, native] = parse_json_lines(text)
+    assert_keys(structured, ["level", "msg", "scope", "time"])
+    assert json_field(structured, "msg") == "isolated_glight_report"
+    assert json_field(structured, "scope") == "handler"
+
+    assert_keys(native, ["level", "msg", "time"])
+    native
+    |> json_field("msg")
+    |> assert_contains("explicit_default_callback")
+  })
+}
+
+pub fn primary_filter_default_stop_suppresses_glight_reports_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  otp_helpers.with_primary_filter_default_stop(fn() {
+    glight.logger()
+    |> glight.with("scope", "stopped")
+    |> glight.info("stopped_glight_report")
+
+    otp_helpers.log_native(otp_helpers.BinaryString("stopped_native_string"))
+  })
+
+  let output = otp_helpers.read_outputs(fixture)
+  output
+  |> all_outputs
+  |> list.each(fn(text) {
+    assert text == ""
   })
 }
 

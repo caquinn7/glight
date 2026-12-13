@@ -1,7 +1,9 @@
 -module(otp_helpers_ffi).
 
 -export([with_outputs/2, read_outputs/1, configuration/0, log_domain_error/1,
-         log_progress/1, without_primary_filters/1, crash/0, supervisor_failure/0,
+         log_progress/1, without_primary_filters/1,
+         with_primary_filter_default_stop/1, observe_glight_report/2,
+         crash/0, supervisor_failure/0,
          metadata_keys/1, log_native/1, log_bad_unicode/0, malformed_event/0,
          malformed_event_variant/1, format_with_config/2,
          render_native/1, format_event/1, decode_json/1, logger_state/0,
@@ -84,6 +86,20 @@ without_primary_filters(Fun) ->
   after
     ok = logger:set_primary_config(filters, Filters)
   end.
+
+with_primary_filter_default_stop(Fun) ->
+  #{filter_default := Default} = logger:get_primary_config(),
+  try
+    ok = logger:set_primary_config(filter_default, stop),
+    Fun()
+  after
+    ok = logger:set_primary_config(filter_default, Default)
+  end.
+
+observe_glight_report(ExpectedMsg, Fun) ->
+  Fun(),
+  event_with(fun(#{msg := {report, #{<<"msg">> := Msg}}}) -> Msg =:= ExpectedMsg;
+                (_) -> false end).
 
 crash() ->
   {Pid, Ref} = spawn_monitor(fun() ->

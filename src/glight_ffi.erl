@@ -26,7 +26,7 @@ add_transport(console) ->
                      logger_std_h,
                      #{level => Level,
                        filter_default => log,
-                       filters => get_filters(),
+                       filters => handler_filters(),
                        formatter => {glight_ffi, #{is_color => true, target => console}}});
 add_transport(console_json) ->
   Id = make_handler_id(console_json),
@@ -36,7 +36,7 @@ add_transport(console_json) ->
                      logger_std_h,
                      #{level => Level,
                        filter_default => log,
-                       filters => get_filters(),
+                       filters => handler_filters(),
                        formatter =>
                          {glight_ffi,
                           #{target => file,  % Reuse file target for JSON formatting
@@ -51,7 +51,7 @@ add_transport({file, Path}) ->
                      logger_std_h,
                      #{level => Level,
                        filter_default => log,
-                       filters => get_filters(),
+                       filters => handler_filters(),
                        formatter =>
                          {glight_ffi,
                           #{target => file,
@@ -61,8 +61,10 @@ add_transport({file, Path}) ->
                        config => #{file => binary_to_list(Path)}}).
 
 get_filters() ->
-  [{progress_filter, {fun logger_filters:progress/2, stop}},
-   {glight_report, {fun mark_glight_report/2, []}}].
+  [{progress_filter, {fun logger_filters:progress/2, stop}}].
+
+handler_filters() ->
+  get_filters() ++ [{glight_report, {fun mark_glight_report/2, []}}].
 
 %% logger_std_h inserts a default report_cb before calling the formatter.
 %% Remember which reports originally had no callback so explicitly supplied

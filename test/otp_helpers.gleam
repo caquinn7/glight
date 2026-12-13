@@ -132,6 +132,21 @@ pub fn log_progress(marker: String) -> Nil
 @external(erlang, "otp_helpers_ffi", "without_primary_filters")
 pub fn without_primary_filters(run: fn() -> a) -> a
 
+/// Runs the callback with primary `filter_default` temporarily set to `stop`.
+/// Returns its value and restores the previous `filter_default` even if the
+/// callback raises.
+@external(erlang, "otp_helpers_ffi", "with_primary_filter_default_stop")
+pub fn with_primary_filter_default_stop(run: fn() -> a) -> a
+
+/// Runs the callback and returns the event seen by the non-glight observer
+/// handler whose report map has `<<"msg">> == expected_msg`.
+/// Requires an active `with_outputs` fixture.
+@external(erlang, "otp_helpers_ffi", "observe_glight_report")
+pub fn observe_glight_report(
+  expected_msg: String,
+  run: fn() -> a,
+) -> NativeEvent
+
 /// Triggers a real `proc_lib` crash with the reason `glight_crash_reason` and
 /// returns the captured event after the report and process exit.
 /// Requires an active `with_outputs` fixture to observe the report.
