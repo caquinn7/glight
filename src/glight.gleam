@@ -105,7 +105,7 @@ pub fn configure(transports: List(Transport)) -> Nil {
   Nil
 }
 
-@external(erlang, "logger", "log")
+@external(erlang, "glight_ffi", "log")
 fn erlang_log(level: LogLevel, message: Dict(String, String)) -> Nil
 
 /// Log a message to the Erlang logger at the given log level.

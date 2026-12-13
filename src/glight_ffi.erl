@@ -1,7 +1,8 @@
 -module(glight_ffi).
 
--export([configure/1, format/2, set_log_level/1, set_is_color/1, set_json_time_key/1,
-         set_json_msg_key/1, set_json_level_key/1]).
+-export([configure/1, log/2, format/2, format_report/1, set_log_level/1,
+         set_is_color/1, set_json_time_key/1, set_json_msg_key/1,
+         set_json_level_key/1]).
 
 -define(GLIGHT_PREFIX, "glight_").
 -define(CONSOLE_PREFIX, "console_").
@@ -26,7 +27,7 @@ add_transport(console) ->
                      logger_std_h,
                      #{level => Level,
                        filter_default => log,
-                       filters => handler_filters(),
+                       filters => get_filters(),
                        formatter => {glight_ffi, #{is_color => true, target => console}}});
 add_transport(console_json) ->
   Id = make_handler_id(console_json),
@@ -36,7 +37,7 @@ add_transport(console_json) ->
                      logger_std_h,
                      #{level => Level,
                        filter_default => log,
-                       filters => handler_filters(),
+                       filters => get_filters(),
                        formatter =>
                          {glight_ffi,
                           #{target => file,  % Reuse file target for JSON formatting
@@ -51,7 +52,7 @@ add_transport({file, Path}) ->
                      logger_std_h,
                      #{level => Level,
                        filter_default => log,
-                       filters => handler_filters(),
+                       filters => get_filters(),
                        formatter =>
                          {glight_ffi,
                           #{target => file,
@@ -63,24 +64,20 @@ add_transport({file, Path}) ->
 get_filters() ->
   [{progress_filter, {fun logger_filters:progress/2, stop}}].
 
-handler_filters() ->
-  get_filters() ++ [{glight_report, {fun mark_glight_report/2, []}}].
+%% Tag glight-emitted events with a dedicated OTP report_cb at log time.
+%% This overrides any process-metadata report_cb, keeps non-glight handlers
+%% rendering cleanly via OTP's default report formatter, and avoids any
+%% mutating filter that could interfere with filter_default => stop.
+log(Level, Message) ->
+  logger:log(Level, Message, #{report_cb => fun ?MODULE:format_report/1}),
+  ok.
 
-%% logger_std_h inserts a default report_cb before calling the formatter.
-%% Remember which reports originally had no callback so explicitly supplied
-%% callbacks (even OTP's default) can always take the native rendering path.
-mark_glight_report(Event = #{msg := {report, Report}, meta := Meta}, _)
-  when is_map(Report), not is_map_key(report_cb, Meta) ->
-  case is_glight_report(Report) of
-    true -> Event#{meta := Meta#{glight_report_without_callback => true}};
-    false -> ignore
-  end;
-mark_glight_report(_, _) ->
-  ignore.
+format_report(Report) ->
+  logger:format_otp_report(Report).
 
 %% glight only logs Dict(String, String) maps containing a <<"msg">> entry.
-%% Route maps with non-string keys/values or invalid UTF-8 bytes to OTP's
-%% native report formatter instead of dropping fields or returning bad chardata.
+%% Keep this guard alongside the report_cb tag so format_glight/3 never
+%% receives non-string keys/values or invalid UTF-8 bytes.
 is_glight_report(#{<<"msg">> := Msg} = Report) when is_binary(Msg) ->
   is_utf8_string_map(maps:iterator(Report));
 is_glight_report(_) ->
@@ -205,18 +202,12 @@ safe_level_binary(#{level := Level}) when is_atom(Level) ->
 safe_level_binary(_) ->
   <<"unknown">>.
 
-do_format(Event = #{msg := {report, Report}}, Config) when is_map(Report) ->
-  case is_glight_report(Report) of
-    true ->
-      Meta = maps:get(meta, Event, #{}),
-      DefaultReportCb = fun logger:format_otp_report/1,
-      case {maps:find(report_cb, Meta), maps:get(glight_report_without_callback, Meta, false)} of
-        {error, _} -> format_glight(Event, Config, Report);
-        {{ok, DefaultReportCb}, true} -> format_glight(Event, Config, Report);
-        _ -> format_native(Event, Config)
-      end;
-    false ->
-      format_native(Event, Config)
+do_format(Event = #{msg := {report, Report}, meta := #{report_cb := ReportCb}}, Config)
+  when is_map(Report) ->
+  GlightReportCb = fun ?MODULE:format_report/1,
+  case ReportCb =:= GlightReportCb andalso is_glight_report(Report) of
+    true -> format_glight(Event, Config, Report);
+    false -> format_native(Event, Config)
   end;
 do_format(Event, Config) ->
   format_native(Event, Config).

@@ -81,6 +81,9 @@ pub type NativeMessage {
   /// Logs a report whose binary "msg" key contains a tuple. Tests verify that
   /// this takes the native report path instead of glight's string-message path.
   NonbinaryMessage
+  /// Logs a native string-only map containing `"msg"`, `"level"`, and `"time"`
+  /// keys to verify native reports are not misclassified as glight logs.
+  NativeStringMapEnvelope
   /// Logs a report with a binary "msg" and a nested tuple/map field to verify
   /// non-string values route to native formatting instead of being dropped.
   BinaryMsgNestedField
@@ -150,6 +153,25 @@ pub fn without_primary_filters(run: fn() -> a) -> a
 /// callback raises.
 @external(erlang, "otp_helpers_ffi", "with_primary_filter_default_stop")
 pub fn with_primary_filter_default_stop(run: fn() -> a) -> a
+
+/// Runs the callback with each glight handler configured to `filter_default =>
+/// stop` and a domain allowlist accepting only `[allowed_domain]`. Restores
+/// the previous handler filter settings afterwards.
+@external(erlang, "otp_helpers_ffi", "with_handler_domain_allowlist")
+pub fn with_handler_domain_allowlist(
+  allowed_domain: String,
+  run: fn() -> a,
+) -> a
+
+/// Runs the callback with process logger metadata temporarily set to
+/// `domain => [domain]`, restoring prior process metadata afterwards.
+@external(erlang, "otp_helpers_ffi", "with_process_domain")
+pub fn with_process_domain(domain: String, run: fn() -> a) -> a
+
+/// Runs the callback with an OTP `report_cb` in process logger metadata that
+/// renders `"process_cb_override"`, restoring prior process metadata afterwards.
+@external(erlang, "otp_helpers_ffi", "with_process_report_cb")
+pub fn with_process_report_cb(run: fn() -> a) -> a
 
 /// Runs the callback and returns the event seen by the non-glight observer
 /// handler whose report map has `<<"msg">> == expected_msg`.

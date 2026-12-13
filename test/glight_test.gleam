@@ -174,9 +174,7 @@ pub fn otp_failure_domains_pass_and_progress_reports_are_suppressed_test() {
 
   handlers
   |> list.each(fn(handler) {
-    assert handler.level == primary.level
-    assert handler.default_action == primary.default_action
-    assert handler.filter_names == ["progress_filter", "glight_report"]
+    assert handler == primary
   })
 
   otp_helpers.log_domain_error(otp_helpers.OtpSasl)
@@ -206,14 +204,16 @@ pub fn otp_failure_domains_pass_and_progress_reports_are_suppressed_test() {
   })
 }
 
-pub fn glight_report_filter_stays_scoped_to_glight_handlers_test() {
+pub fn glight_origin_tag_isolates_native_maps_and_process_callbacks_test() {
   use fixture <- otp_helpers.with_outputs(glight.Debug)
 
   let observed =
-    otp_helpers.observe_glight_report("isolated_glight_report", fn() {
-      glight.logger()
-      |> glight.with("scope", "handler")
-      |> glight.info("isolated_glight_report")
+    otp_helpers.with_process_report_cb(fn() {
+      otp_helpers.observe_glight_report("isolated_glight_report", fn() {
+        glight.logger()
+        |> glight.with("request_id", "req-99")
+        |> glight.info("isolated_glight_report")
+      })
     })
 
   assert !list.contains(
@@ -221,24 +221,45 @@ pub fn glight_report_filter_stays_scoped_to_glight_handlers_test() {
     "glight_report_without_callback",
   )
 
+  let assert Ok(rendered_by_otp) = otp_helpers.render_native(observed)
+  assert_contains(rendered_by_otp, "isolated_glight_report")
+  assert_contains(rendered_by_otp, "req-99")
+  assert_absent(rendered_by_otp, "process_cb_override")
+
+  otp_helpers.log_native(otp_helpers.NativeStringMapEnvelope)
   otp_helpers.log_native(otp_helpers.DefaultCallback)
 
   let output = otp_helpers.read_outputs(fixture)
+  output
+  |> all_outputs
+  |> list.each(assert_absent(_, "process_cb_override"))
+
   assert_contains(output.console, "[INFO] isolated_glight_report")
-  assert_contains(output.console, "||- scope: handler")
+  assert_contains(output.console, "||- request_id: req-99")
+  assert_contains(output.console, "native_string_map")
   assert_contains(output.console, "explicit_default_callback")
   assert_contains(output.console, "cb_detail")
 
   output
   |> json_outputs
   |> list.each(fn(text) {
-    let assert [structured, native] = parse_json_lines(text)
-    assert_keys(structured, ["level", "msg", "scope", "time"])
+    let assert [structured, native_map, native_cb] = parse_json_lines(text)
+    assert_keys(structured, ["level", "msg", "request_id", "time"])
+    assert json_field(structured, "level") == "info"
     assert json_field(structured, "msg") == "isolated_glight_report"
-    assert json_field(structured, "scope") == "handler"
+    assert json_field(structured, "request_id") == "req-99"
 
-    assert_keys(native, ["level", "msg", "time"])
-    native
+    assert_keys(native_map, ["level", "msg", "time"])
+    assert json_field(native_map, "level") == "error"
+    let native_time = json_field(native_map, "time")
+    assert native_time != "1999-01-01 00:00:00"
+    assert_timestamp(native_time)
+    let native_msg = json_field(native_map, "msg")
+    assert_contains(native_msg, "native_string_map")
+    assert_contains(native_msg, "debug")
+
+    assert_keys(native_cb, ["level", "msg", "time"])
+    native_cb
     |> json_field("msg")
     |> assert_contains("explicit_default_callback")
   })
@@ -260,6 +281,49 @@ pub fn primary_filter_default_stop_suppresses_glight_reports_test() {
   |> all_outputs
   |> list.each(fn(text) {
     assert text == ""
+  })
+}
+
+pub fn handler_filter_default_stop_allowlist_blocks_unmatched_glight_reports_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  otp_helpers.with_handler_domain_allowlist("allowed_app", fn() {
+    otp_helpers.with_process_domain("blocked_app", fn() {
+      glight.logger()
+      |> glight.with("scope", "blocked")
+      |> glight.info("blocked_domain_msg")
+    })
+
+    glight.logger()
+    |> glight.info("default_domain_msg")
+
+    otp_helpers.with_process_domain("allowed_app", fn() {
+      glight.logger()
+      |> glight.with("scope", "allowlist")
+      |> glight.info("allowed_domain_msg")
+    })
+  })
+
+  let output = otp_helpers.read_outputs(fixture)
+  output
+  |> all_outputs
+  |> list.each(fn(text) {
+    assert_absent(text, "blocked_domain_msg")
+    assert_absent(text, "default_domain_msg")
+    assert_contains(text, "allowed_domain_msg")
+  })
+
+  assert_contains(output.console, "[INFO] allowed_domain_msg")
+  assert_contains(output.console, "||- scope: allowlist")
+
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let assert [log] = parse_json_lines(text)
+    assert_keys(log, ["level", "msg", "scope", "time"])
+    assert json_field(log, "level") == "info"
+    assert json_field(log, "msg") == "allowed_domain_msg"
+    assert json_field(log, "scope") == "allowlist"
   })
 }
 

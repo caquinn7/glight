@@ -2,7 +2,9 @@
 
 -export([with_outputs/2, read_outputs/1, configuration/0, log_domain_error/1,
          log_progress/1, without_primary_filters/1,
-         with_primary_filter_default_stop/1, observe_glight_report/2,
+         with_primary_filter_default_stop/1, with_handler_domain_allowlist/2,
+         with_process_domain/2, with_process_report_cb/1,
+         observe_glight_report/2,
          crash/0, supervisor_failure/0,
          metadata_keys/1, log_native/1, log_bad_unicode/0, malformed_event/0,
          malformed_event_variant/1, format_with_config/2,
@@ -100,6 +102,42 @@ with_primary_filter_default_stop(Fun) ->
     ok = logger:set_primary_config(filter_default, Default)
   end.
 
+with_handler_domain_allowlist(AllowedDomain, Fun) ->
+  DomainAtom = binary_to_atom(AllowedDomain, utf8),
+  AllowFilter = {allow_domain, {fun logger_filters:domain/2, {log, equal, [DomainAtom]}}},
+  Saved = [{Id, Default, Filters}
+           || #{id := Id, filter_default := Default, filters := Filters} <- output_handlers()],
+  try
+    lists:foreach(fun({Id, _Default, Filters}) ->
+                    ok = logger:update_handler_config(Id, #{filter_default => stop,
+                                                            filters => Filters ++ [AllowFilter]})
+                  end, Saved),
+    Fun()
+  after
+    lists:foreach(fun({Id, Default, Filters}) ->
+                    ok = logger:update_handler_config(Id, #{filter_default => Default,
+                                                            filters => Filters})
+                  end, Saved)
+  end.
+
+with_process_domain(Domain, Fun) ->
+  with_process_metadata(#{domain => [binary_to_atom(Domain, utf8)]}, Fun).
+
+with_process_report_cb(Fun) ->
+  with_process_metadata(#{report_cb => fun(_) -> {"process_cb_override", []} end}, Fun).
+
+with_process_metadata(Meta, Fun) ->
+  Prev = logger:get_process_metadata(),
+  try
+    logger:update_process_metadata(Meta),
+    Fun()
+  after
+    case Prev of
+      undefined -> logger:unset_process_metadata();
+      Map -> logger:set_process_metadata(Map)
+    end
+  end.
+
 observe_glight_report(ExpectedMsg, Fun) ->
   Fun(),
   event_with(fun(#{msg := {report, #{<<"msg">> := Msg}}}) -> Msg =:= ExpectedMsg;
@@ -149,6 +187,10 @@ emit_native(nested_report) ->
   logger:error(#{reason => {nested_reason, [one, #{two => three}]}});
 emit_native(proplist_report) -> logger:error([{reason, {proplist_reason, [nested]}}]);
 emit_native(nonbinary_message) -> logger:error(#{<<"msg">> => {nonbinary_msg, nested}});
+emit_native(native_string_map_envelope) ->
+  logger:error(#{<<"msg">> => <<"native_string_map">>,
+                 <<"level">> => <<"debug">>,
+                 <<"time">> => <<"1999-01-01 00:00:00">>});
 emit_native(binary_msg_nested_field) ->
   logger:error(#{<<"msg">> => <<"nested_field_msg">>,
                  <<"detail">> => {nested_tuple_detail, #{inner => 1}}});
