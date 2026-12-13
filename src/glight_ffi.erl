@@ -69,11 +69,35 @@ handler_filters() ->
 %% logger_std_h inserts a default report_cb before calling the formatter.
 %% Remember which reports originally had no callback so explicitly supplied
 %% callbacks (even OTP's default) can always take the native rendering path.
-mark_glight_report(Event = #{msg := {report, #{<<"msg">> := Msg}}, meta := Meta}, _)
-  when is_binary(Msg), not is_map_key(report_cb, Meta) ->
-  Event#{meta := Meta#{glight_report_without_callback => true}};
+mark_glight_report(Event = #{msg := {report, Report}, meta := Meta}, _)
+  when is_map(Report), not is_map_key(report_cb, Meta) ->
+  case is_glight_report(Report) of
+    true -> Event#{meta := Meta#{glight_report_without_callback => true}};
+    false -> ignore
+  end;
 mark_glight_report(_, _) ->
   ignore.
+
+%% glight only logs Dict(String, String) maps containing a <<"msg">> entry.
+%% Route maps with non-string keys/values or invalid UTF-8 bytes to OTP's
+%% native report formatter instead of dropping fields or returning bad chardata.
+is_glight_report(#{<<"msg">> := Msg} = Report) when is_binary(Msg) ->
+  is_utf8_string_map(maps:iterator(Report));
+is_glight_report(_) ->
+  false.
+
+is_utf8_string_map(Iter) ->
+  case maps:next(Iter) of
+    none ->
+      true;
+    {K, V, NextIter} ->
+      is_utf8_binary(K) andalso is_utf8_binary(V) andalso is_utf8_string_map(NextIter)
+  end.
+
+is_utf8_binary(Bin) when is_binary(Bin) ->
+  unicode:characters_to_binary(Bin) =:= Bin;
+is_utf8_binary(_) ->
+  false.
 
 make_handler_id(console) ->
   list_to_atom(?GLIGHT_PREFIX
@@ -181,30 +205,32 @@ safe_level_binary(#{level := Level}) when is_atom(Level) ->
 safe_level_binary(_) ->
   <<"unknown">>.
 
-do_format(Event = #{msg := {report, #{<<"msg">> := Msg} = Report}}, Config)
-  when is_binary(Msg) ->
-  Meta = maps:get(meta, Event, #{}),
-  DefaultReportCb = fun logger:format_otp_report/1,
-  case {maps:find(report_cb, Meta), maps:get(glight_report_without_callback, Meta, false)} of
-    {error, _} -> format_glight(Event, Config, Report);
-    {{ok, DefaultReportCb}, true} -> format_glight(Event, Config, Report);
-    _ -> format_native(Event, Config)
+do_format(Event = #{msg := {report, Report}}, Config) when is_map(Report) ->
+  case is_glight_report(Report) of
+    true ->
+      Meta = maps:get(meta, Event, #{}),
+      DefaultReportCb = fun logger:format_otp_report/1,
+      case {maps:find(report_cb, Meta), maps:get(glight_report_without_callback, Meta, false)} of
+        {error, _} -> format_glight(Event, Config, Report);
+        {{ok, DefaultReportCb}, true} -> format_glight(Event, Config, Report);
+        _ -> format_native(Event, Config)
+      end;
+    false ->
+      format_native(Event, Config)
   end;
 do_format(Event, Config) ->
   format_native(Event, Config).
 
 format_glight(Event = #{level := Level},
               Config = #{target := console}, Report) ->
-  IsColor = maps:get(is_color, Config, false),
-  [timestamp(Event), format_level(Level, Config),
-   safe_format_pretty_multiline(Report, IsColor), $\n];
+  IsColor = maps:get(is_color, Config, false) =:= true,
+  Output = unicode:characters_to_binary([timestamp(Event), format_level(Level, Config),
+                                         safe_format_pretty_multiline(Report, IsColor), $\n]),
+  true = is_binary(Output),
+  Output;
 format_glight(Event, Config = #{target := file}, Report) ->
   Msg = maps:get(<<"msg">>, Report),
-  Fields = maps:filter(fun(_, V) ->
-                         is_binary(V) orelse is_list(V) orelse
-                         is_number(V) orelse is_atom(V)
-                      end,
-                      maps:remove(<<"msg">>, Report)),
+  Fields = maps:remove(<<"msg">>, Report),
   format_json(Event, Config, Msg, Fields).
 
 format_native(Event, Config) ->
@@ -321,7 +347,7 @@ format_level(Level, Config) ->
 format_datastring(K, V, IsColor) when is_list(K), is_list(V) ->
   dim(io_lib:format("\n\t\t\t    ||- ~s: ~s", [K, V]), IsColor);
 format_datastring(K, V, IsColor) when is_binary(K), is_binary(V) ->
-  dim(io_lib:format("\n\t\t\t    ||- ~s: ~s", [K, V]), IsColor);
+  dim(["\n\t\t\t    ||- ", K, ": ", V], IsColor);
 format_datastring(K, V, IsColor) ->
   dim(io_lib:format("\n\t\t\t    ||- ~p: ~p", [K, V]), IsColor).
 
@@ -343,7 +369,7 @@ bold(Str, IsColor) ->
 dim(Str, IsColor) ->
   case IsColor of
     true ->
-      io_lib:format("\x1b[2m~s\x1b[0m", [Str]);
+      ["\x1b[2m", Str, "\x1b[0m"];
     false ->
       Str
   end.

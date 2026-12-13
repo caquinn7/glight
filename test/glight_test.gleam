@@ -353,6 +353,85 @@ pub fn native_reports_honor_metadata_callbacks_test() {
   |> list.each(assert_absent(_, "must_use_callback"))
 }
 
+pub fn non_glight_binary_msg_reports_route_to_native_formatter_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  let cases = [
+    #(otp_helpers.BinaryMsgNestedField, [
+      "nested_field_msg",
+      "nested_tuple_detail",
+      "inner",
+    ]),
+    #(otp_helpers.BinaryMsgNonJsonKeyAndList, [
+      "non_json_key_msg",
+      "{tuple,key}",
+      "[1,2,3]",
+    ]),
+    #(otp_helpers.BinaryMsgAtomKey, ["atom_key_msg", "atom_detail"]),
+    #(otp_helpers.InvalidUtf8Message, ["bad_msg_bytes", "<<255,0>>"]),
+    #(otp_helpers.InvalidUtf8Field, ["bad_field_bytes", "<<255,0>>"]),
+  ]
+
+  cases
+  |> list.each(fn(test_case) { otp_helpers.log_native(test_case.0) })
+
+  glight.logger()
+  |> glight.with("note", "café 🌍")
+  |> glight.info("hello λ")
+
+  glight.set_is_color(True)
+  glight.logger()
+  |> glight.with("note", "café 🌍")
+  |> glight.info("colored λ")
+
+  let output = otp_helpers.read_outputs(fixture)
+
+  output
+  |> all_outputs
+  |> list.each(fn(text) {
+    assert_absent(text, "FORMATTER ERROR")
+    assert_absent(text, "JSON encoding failed")
+  })
+
+  cases
+  |> list.each(fn(test_case) {
+    test_case.1
+    |> list.each(assert_contains(output.console, _))
+  })
+  assert_contains(output.console, "[INFO] hello λ")
+  assert_contains(output.console, "||- note: café 🌍")
+  assert_contains(output.console, "colored λ")
+
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let logs = parse_json_lines(text)
+    assert list.length(logs) == 7
+
+    let native_logs = list.take(logs, 5)
+    list.zip(native_logs, cases)
+    |> list.each(fn(pair) {
+      let #(log, #(_message, expected_parts)) = pair
+      assert_keys(log, ["level", "msg", "time"])
+      assert json_field(log, "level") == "error"
+      log
+      |> json_field("time")
+      |> assert_timestamp
+      let msg = json_field(log, "msg")
+      expected_parts
+      |> list.each(assert_contains(msg, _))
+    })
+
+    let assert [plain_utf8, colored_utf8] = list.drop(logs, 5)
+    assert_keys(plain_utf8, ["level", "msg", "note", "time"])
+    assert json_field(plain_utf8, "msg") == "hello λ"
+    assert json_field(plain_utf8, "note") == "café 🌍"
+    assert_keys(colored_utf8, ["level", "msg", "note", "time"])
+    assert json_field(colored_utf8, "msg") == "colored λ"
+    assert json_field(colored_utf8, "note") == "café 🌍"
+  })
+}
+
 pub fn structured_messages_preserve_custom_json_keys_and_fields_test() {
   use fixture <- otp_helpers.with_outputs(glight.Debug)
   set_custom_json_keys("severity")

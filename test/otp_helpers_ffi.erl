@@ -145,6 +145,18 @@ emit_native(nested_report) ->
   logger:error(#{reason => {nested_reason, [one, #{two => three}]}});
 emit_native(proplist_report) -> logger:error([{reason, {proplist_reason, [nested]}}]);
 emit_native(nonbinary_message) -> logger:error(#{<<"msg">> => {nonbinary_msg, nested}});
+emit_native(binary_msg_nested_field) ->
+  logger:error(#{<<"msg">> => <<"nested_field_msg">>,
+                 <<"detail">> => {nested_tuple_detail, #{inner => 1}}});
+emit_native(binary_msg_non_json_key_and_list) ->
+  logger:error(#{<<"msg">> => <<"non_json_key_msg">>,
+                 {tuple, key} => [1, 2, 3]});
+emit_native(binary_msg_atom_key) ->
+  logger:error(#{<<"msg">> => <<"atom_key_msg">>, detail => atom_detail});
+emit_native(invalid_utf8_message) ->
+  logger:error(#{<<"msg">> => <<255, 0>>, <<"detail">> => <<"bad_msg_bytes">>});
+emit_native(invalid_utf8_field) ->
+  logger:error(#{<<"msg">> => <<"bad_field_bytes">>, <<"detail">> => <<255, 0>>});
 emit_native(callback_one) ->
   logger:error(#{<<"msg">> => <<"must_use_callback">>, detail => cb_detail},
                #{report_cb => fun(#{detail := D}) -> {"callback/1 ~p", [D]} end});

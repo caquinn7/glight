@@ -81,6 +81,19 @@ pub type NativeMessage {
   /// Logs a report whose binary "msg" key contains a tuple. Tests verify that
   /// this takes the native report path instead of glight's string-message path.
   NonbinaryMessage
+  /// Logs a report with a binary "msg" and a nested tuple/map field to verify
+  /// non-string values route to native formatting instead of being dropped.
+  BinaryMsgNestedField
+  /// Logs a report with a binary "msg", a tuple key, and a list value to verify
+  /// non-JSON keys/values route to native formatting instead of failing JSON encoding.
+  BinaryMsgNonJsonKeyAndList
+  /// Logs a report with a binary "msg" and an atom key to verify non-string
+  /// keys route to native formatting.
+  BinaryMsgAtomKey
+  /// Logs a report whose binary "msg" contains invalid UTF-8 bytes (`<<255, 0>>`).
+  InvalidUtf8Message
+  /// Logs a report with a valid binary "msg" and an invalid UTF-8 field value.
+  InvalidUtf8Field
   /// Logs a report with a one-argument metadata callback that renders
   /// `callback/1 cb_detail`, overriding the report's binary "msg" value.
   CallbackOne
