@@ -43,7 +43,7 @@ configure_transports([Transport | Rest]) ->
   end.
 
 configuration_reason(Reason) ->
-  unicode:characters_to_binary(io_lib:format("~tp", [Reason])).
+  unicode:characters_to_binary(io_lib:format("~0tp", [Reason])).
 
 add_transport(console) ->
   Id = make_handler_id(console),

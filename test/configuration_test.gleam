@@ -151,4 +151,5 @@ fn assert_file_failure(reason: String, path: String) -> Nil {
   // OTP/filesystem combinations can report either failure when a directory
   // segment is a regular file. Both describe the underlying cause.
   assert string.contains(reason, "enotdir") || string.contains(reason, "eexist")
+  assert !string.contains(reason, "\n")
 }
