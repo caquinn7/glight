@@ -2,7 +2,9 @@
 
 -export([with_fixture/1, path/2, blocked_path/1, handlers/0, handler_ids/0,
          primary_level/0, read_file/1, decode_json/1, catch_failure/1,
-         logger_state/0, remember_directory/1, remembered_directory/0]).
+         logger_state/0, remember_directory/1, remembered_directory/0,
+         configure_with_primary_failure/1,
+         configure_with_handler_removal_failure/3]).
 
 %% Test fixtures only. Behavior assertions are in the Gleam test modules.
 with_fixture(Fun) ->
@@ -80,5 +82,54 @@ remember_directory(Fixture) ->
 remembered_directory() ->
   receive {configuration_directory, Dir} -> Dir
   after 2000 -> error(directory_timeout) end.
+
+configure_with_primary_failure(Transports) ->
+  run_stubbed_configure(
+    fun(#{level := info}) ->
+      {error, {invalid_primary_config,
+               {filters, <<"simulated_primary_configuration_failure_exceeding_line_width">>}}}
+    end,
+    [default],
+    fun(_Id) -> ok end,
+    Transports).
+
+configure_with_handler_removal_failure(HandlerIds, FailingHandlerId, Transports) ->
+  Ids = [binary_to_atom(Id, utf8) || Id <- HandlerIds],
+  FailingId = binary_to_atom(FailingHandlerId, utf8),
+  run_stubbed_configure(
+    fun(#{level := info}) -> ok end,
+    Ids,
+    fun(Id) when Id =:= FailingId -> {error, {not_found, Id}};
+       (_Id) -> ok
+    end,
+    Transports).
+
+run_stubbed_configure(UpdatePrimary, HandlerIds, RemoveHandler, Transports) ->
+  RemovedKey = {stubbed_removed, make_ref()},
+  AddedKey = {stubbed_added, make_ref()},
+  put(RemovedKey, []),
+  put(AddedKey, []),
+  try
+    Result = glight_ffi:configure_with(
+               #{get_config => fun() -> #{primary => #{level => info}} end,
+                 update_primary_config => UpdatePrimary,
+                 get_handler_ids => fun() -> HandlerIds end,
+                 remove_handler =>
+                   fun(Id) ->
+                     put(RemovedKey, [atom_to_binary(Id, utf8) | get(RemovedKey)]),
+                     RemoveHandler(Id)
+                   end,
+                 add_transport =>
+                   fun(Transport) ->
+                     put(AddedKey, [Transport | get(AddedKey)]),
+                     ok
+                   end},
+               Transports),
+    {stubbed_configure_result, Result,
+     lists:reverse(get(RemovedKey)), lists:reverse(get(AddedKey))}
+  after
+    erase(RemovedKey),
+    erase(AddedKey)
+  end.
 
 term_text(Term) -> unicode:characters_to_binary(io_lib:format("~tp", [Term])).
