@@ -1,50 +1,63 @@
 -module(glight_ffi).
 
--export([configure/1, log/2, format/2, format_report/1, set_log_level/1,
-         set_is_color/1, set_json_time_key/1, set_json_msg_key/1,
-         set_json_level_key/1]).
+-export([configure/1, configure_with/2, log/2, format/2, format_report/1,
+         set_log_level/1, set_is_color/1, set_json_time_key/1,
+         set_json_msg_key/1, set_json_level_key/1]).
 
 -define(GLIGHT_PREFIX, "glight_").
 -define(CONSOLE_PREFIX, "console_").
 -define(FILE_PREFIX, "file_").
 
 configure(Transports) ->
-  Config = logger:get_config(),
+  configure_with(#{get_config => fun logger:get_config/0,
+                   update_primary_config => fun logger:update_primary_config/1,
+                   get_handler_ids => fun logger:get_handler_ids/0,
+                   remove_handler => fun logger:remove_handler/1,
+                   add_transport => fun add_transport/1},
+                 Transports).
+
+configure_with(#{get_config := GetConfig,
+                 update_primary_config := UpdatePrimary,
+                 get_handler_ids := GetHandlerIds,
+                 remove_handler := RemoveHandler,
+                 add_transport := AddTransport},
+               Transports) ->
+  Config = GetConfig(),
   Level = maps:get(level, maps:get(primary, Config)),
-  case logger:update_primary_config(#{level => Level,
-                                      filter_default => log,
-                                      filters => get_filters(),
-                                      metadata => #{}}) of
+  case UpdatePrimary(#{level => Level,
+                       filter_default => log,
+                       filters => get_filters(),
+                       metadata => #{}}) of
     ok ->
-      case remove_handlers(logger:get_handler_ids()) of
-        {ok, nil} -> configure_transports(Transports);
+      case remove_handlers(GetHandlerIds(), RemoveHandler) of
+        {ok, nil} -> configure_transports(Transports, AddTransport);
         Error -> Error
       end;
     {error, Reason} ->
       {error, {primary_configuration_failed, configuration_reason(Reason)}}
   end.
 
-remove_handlers([]) ->
+remove_handlers([], _RemoveHandler) ->
   {ok, nil};
-remove_handlers([Id | Rest]) ->
-  case logger:remove_handler(Id) of
-    ok -> remove_handlers(Rest);
+remove_handlers([Id | Rest], RemoveHandler) ->
+  case RemoveHandler(Id) of
+    ok -> remove_handlers(Rest, RemoveHandler);
     {error, Reason} ->
       {error, {handler_removal_failed, atom_to_binary(Id, utf8),
                configuration_reason(Reason)}}
   end.
 
-configure_transports([]) ->
+configure_transports([], _AddTransport) ->
   {ok, nil};
-configure_transports([Transport | Rest]) ->
-  case add_transport(Transport) of
-    ok -> configure_transports(Rest);
+configure_transports([Transport | Rest], AddTransport) ->
+  case AddTransport(Transport) of
+    ok -> configure_transports(Rest, AddTransport);
     {error, Reason} ->
       {error, {transport_configuration_failed, Transport, configuration_reason(Reason)}}
   end.
 
 configuration_reason(Reason) ->
-  unicode:characters_to_binary(io_lib:format("~tp", [Reason])).
+  unicode:characters_to_binary(io_lib:format("~0tp", [Reason])).
 
 add_transport(console) ->
   Id = make_handler_id(console),

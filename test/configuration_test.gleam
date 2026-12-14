@@ -7,7 +7,8 @@ import gleam/dict
 import gleam/list
 import gleam/string
 import glight.{
-  Console, ConsoleJson, Debug, File, Info, TransportConfigurationFailed,
+  Console, ConsoleJson, Debug, File, HandlerRemovalFailed, Info,
+  PrimaryConfigurationFailed, TransportConfigurationFailed,
 }
 
 /// Setup returns actual Ok(Nil) and installs all three requested
@@ -127,6 +128,37 @@ pub fn caller_can_recover_from_configuration_failure_test() {
   assert dict.get(log, "msg") == Ok("caller selected a fallback")
 }
 
+/// A primary logger update failure returns PrimaryConfigurationFailed with a
+/// single-line Erlang reason and stops before removing handlers or adding transports.
+pub fn primary_configuration_failure_stops_before_handlers_and_transports_test() {
+  let run = helpers.configure_with_primary_failure([Console])
+  let assert Error(PrimaryConfigurationFailed(reason)) = run.result
+
+  assert string.contains(reason, "invalid_primary_config")
+  assert !string.contains(reason, "\n")
+  assert run.attempted_removals == []
+  assert run.attempted_transports == []
+}
+
+/// A handler removal failure returns HandlerRemovalFailed identifying the
+/// failing handler and reason, leaves later handlers untouched, and skips transports.
+pub fn handler_removal_failure_stops_before_later_handlers_and_transports_test() {
+  let run =
+    helpers.configure_with_handler_removal_failure(
+      ["first_handler", "failing_handler", "later_handler"],
+      "failing_handler",
+      [Console],
+    )
+  let assert Error(HandlerRemovalFailed(handler_id, reason)) = run.result
+
+  assert handler_id == "failing_handler"
+  assert string.contains(reason, "not_found")
+  assert string.contains(reason, "failing_handler")
+  assert !string.contains(reason, "\n")
+  assert run.attempted_removals == ["first_handler", "failing_handler"]
+  assert run.attempted_transports == []
+}
+
 /// Fixture cleanup restores the original primary configuration and handlers and
 /// deletes its temporary directory even when a Gleam assertion raises.
 pub fn assertion_failure_restores_logger_and_removes_files_test() {
@@ -151,4 +183,5 @@ fn assert_file_failure(reason: String, path: String) -> Nil {
   // OTP/filesystem combinations can report either failure when a directory
   // segment is a regular file. Both describe the underlying cause.
   assert string.contains(reason, "enotdir") || string.contains(reason, "eexist")
+  assert !string.contains(reason, "\n")
 }

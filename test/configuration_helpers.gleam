@@ -2,7 +2,7 @@
 //// in Gleam; the FFI manages VM-wide state, temporary files, and OTP inspection.
 
 import gleam/dict.{type Dict}
-import glight.{type LogLevel, type Transport}
+import glight.{type ConfigureError, type LogLevel, type Transport}
 
 /// A temporary directory containing a regular file named `blocked`, used to
 /// force file-handler setup failures. Valid only inside `with_fixture`.
@@ -82,6 +82,34 @@ pub fn logger_state() -> LoggerState
 /// intentional assertion failure, so its removal can be checked afterward.
 @external(erlang, "configuration_helpers_ffi", "remember_directory")
 pub fn remember_directory(fixture: Fixture) -> Nil
+
+/// The result and recorded operations from a stubbed `configure_with` call.
+pub type StubbedConfigureResult {
+  StubbedConfigureResult(
+    /// The configuration result returned by `glight_ffi:configure_with/2`.
+    result: Result(Nil, ConfigureError),
+    /// Handler IDs passed to `remove_handler`, in call order.
+    attempted_removals: List(String),
+    /// Transports passed to `add_transport`, in call order.
+    attempted_transports: List(Transport),
+  )
+}
+
+/// Runs `glight_ffi:configure_with/2` with `update_primary_config` failing,
+/// recording any subsequent handler removal or transport setup attempts.
+@external(erlang, "configuration_helpers_ffi", "configure_with_primary_failure")
+pub fn configure_with_primary_failure(
+  transports: List(Transport),
+) -> StubbedConfigureResult
+
+/// Runs `glight_ffi:configure_with/2` with `remove_handler` failing for the
+/// named handler ID, recording attempted removals and transport setups.
+@external(erlang, "configuration_helpers_ffi", "configure_with_handler_removal_failure")
+pub fn configure_with_handler_removal_failure(
+  handler_ids: List(String),
+  failing_handler_id: String,
+  transports: List(Transport),
+) -> StubbedConfigureResult
 
 /// Receives the directory saved by `remember_directory`. Raises after two
 /// seconds if the callback did not save a directory.
