@@ -1,7 +1,8 @@
 -module(glight_ffi).
 
--export([configure/1, format/2, set_log_level/1, set_is_color/1, set_json_time_key/1,
-         set_json_msg_key/1, set_json_level_key/1]).
+-export([configure/1, log/2, format/2, format_report/1, set_log_level/1,
+         set_is_color/1, set_json_time_key/1, set_json_msg_key/1,
+         set_json_level_key/1]).
 
 -define(GLIGHT_PREFIX, "glight_").
 -define(CONSOLE_PREFIX, "console_").
@@ -88,17 +89,39 @@ add_transport({file, Path}) ->
                        config => #{file => binary_to_list(Path)}}).
 
 get_filters() ->
-  [{progress_filter, {fun logger_filters:progress/2, stop}},
-   {glight_report, {fun mark_glight_report/2, []}}].
+  [{progress_filter, {fun logger_filters:progress/2, stop}}].
 
-%% logger_std_h inserts a default report_cb before calling the formatter.
-%% Remember which reports originally had no callback so explicitly supplied
-%% callbacks (even OTP's default) can always take the native rendering path.
-mark_glight_report(Event = #{msg := {report, #{<<"msg">> := Msg}}, meta := Meta}, _)
-  when is_binary(Msg), not is_map_key(report_cb, Meta) ->
-  Event#{meta := Meta#{glight_report_without_callback => true}};
-mark_glight_report(_, _) ->
-  ignore.
+%% Tag glight-emitted events with a dedicated OTP report_cb at log time.
+%% This overrides any process-metadata report_cb, keeps non-glight handlers
+%% rendering cleanly via OTP's default report formatter, and avoids any
+%% mutating filter that could interfere with filter_default => stop.
+log(Level, Message) ->
+  logger:log(Level, Message, #{report_cb => fun ?MODULE:format_report/1}),
+  ok.
+
+format_report(Report) ->
+  logger:format_otp_report(Report).
+
+%% glight only logs Dict(String, String) maps containing a <<"msg">> entry.
+%% Keep this guard alongside the report_cb tag so format_glight/3 never
+%% receives non-string keys/values or invalid UTF-8 bytes.
+is_glight_report(#{<<"msg">> := Msg} = Report) when is_binary(Msg) ->
+  is_utf8_string_map(maps:iterator(Report));
+is_glight_report(_) ->
+  false.
+
+is_utf8_string_map(Iter) ->
+  case maps:next(Iter) of
+    none ->
+      true;
+    {K, V, NextIter} ->
+      is_utf8_binary(K) andalso is_utf8_binary(V) andalso is_utf8_string_map(NextIter)
+  end.
+
+is_utf8_binary(Bin) when is_binary(Bin) ->
+  unicode:characters_to_binary(Bin) =:= Bin;
+is_utf8_binary(_) ->
+  false.
 
 make_handler_id(console) ->
   list_to_atom(?GLIGHT_PREFIX
@@ -162,36 +185,70 @@ format(Event, Config) ->
     do_format(Event, Config)
   catch
     _:_ ->
-      % Keep the original diagnostic, and keep JSON destinations as JSON even
-      % if a native formatter or Unicode conversion unexpectedly fails.
-      Message = unicode:characters_to_binary(io_lib:format("~tp", [maps:get(msg, Event)])),
-      format_message(Event, Config, Message)
+      format_fallback(Event, Config)
   end.
 
-do_format(Event = #{msg := {report, #{<<"msg">> := Msg} = Report}}, Config)
-  when is_binary(Msg) ->
-  Meta = maps:get(meta, Event, #{}),
-  DefaultReportCb = fun logger:format_otp_report/1,
-  case {maps:find(report_cb, Meta), maps:get(glight_report_without_callback, Meta, false)} of
-    {error, _} -> format_glight(Event, Config, Report);
-    {{ok, DefaultReportCb}, true} -> format_glight(Event, Config, Report);
-    _ -> format_native(Event, Config)
+format_fallback(Event, Config) ->
+  % Keep the original diagnostic, and keep JSON destinations as JSON even
+  % if native formatting, Unicode conversion, or event/config fields fail.
+  RawMsg =
+    case is_map(Event) of
+      true -> maps:get(msg, Event, undefined);
+      false -> Event
+    end,
+  Message =
+    case unicode:characters_to_binary(io_lib:format("~tp", [RawMsg])) of
+      Bin when is_binary(Bin) -> Bin;
+      _ -> <<"<unformattable log message>">>
+    end,
+  ConfigMap =
+    case is_map(Config) of
+      true -> Config;
+      false -> #{}
+    end,
+  case maps:get(target, ConfigMap, console) of
+    file ->
+      JsonTimeKey = maps:get(json_time_key, ConfigMap, <<"time">>),
+      JsonMsgKey = maps:get(json_msg_key, ConfigMap, <<"msg">>),
+      JsonLevelKey = maps:get(json_level_key, ConfigMap, <<"level">>),
+      Data = #{JsonTimeKey => timestamp_json(timestamp(Event)),
+               JsonMsgKey => Message,
+               JsonLevelKey => safe_level_binary(Event)},
+      [safe_json_encode(Data), $\n];
+    _ ->
+      Level =
+        case is_map(Event) of
+          true -> maps:get(level, Event, undefined);
+          false -> undefined
+        end,
+      [timestamp(Event), format_level(Level, ConfigMap), Message, $\n]
+  end.
+
+safe_level_binary(#{level := Level}) when is_atom(Level) ->
+  atom_to_binary(Level, utf8);
+safe_level_binary(_) ->
+  <<"unknown">>.
+
+do_format(Event = #{msg := {report, Report}, meta := #{report_cb := ReportCb}}, Config)
+  when is_map(Report) ->
+  GlightReportCb = fun ?MODULE:format_report/1,
+  case ReportCb =:= GlightReportCb andalso is_glight_report(Report) of
+    true -> format_glight(Event, Config, Report);
+    false -> format_native(Event, Config)
   end;
 do_format(Event, Config) ->
   format_native(Event, Config).
 
 format_glight(Event = #{level := Level},
               Config = #{target := console}, Report) ->
-  IsColor = maps:get(is_color, Config, false),
-  [timestamp(Event), format_level(Level, Config),
-   safe_format_pretty_multiline(Report, IsColor), $\n];
+  IsColor = maps:get(is_color, Config, false) =:= true,
+  Output = unicode:characters_to_binary([timestamp(Event), format_level(Level, Config),
+                                         safe_format_pretty_multiline(Report, IsColor), $\n]),
+  true = is_binary(Output),
+  Output;
 format_glight(Event, Config = #{target := file}, Report) ->
   Msg = maps:get(<<"msg">>, Report),
-  Fields = maps:filter(fun(_, V) ->
-                         is_binary(V) orelse is_list(V) orelse
-                         is_number(V) orelse is_atom(V)
-                      end,
-                      maps:remove(<<"msg">>, Report)),
+  Fields = maps:remove(<<"msg">>, Report),
   format_json(Event, Config, Msg, Fields).
 
 format_native(Event, Config) ->
@@ -209,9 +266,10 @@ format_json(Event = #{level := Level},
             #{json_time_key := JsonTimeKey,
               json_msg_key := JsonMsgKey,
               json_level_key := JsonLevelKey}, Message, Fields) ->
-  Data = maps:merge(#{JsonTimeKey => timestamp_json(timestamp(Event)),
-                      JsonMsgKey => Message,
-                      JsonLevelKey => atom_to_binary(Level, utf8)}, Fields),
+  Envelope = #{JsonTimeKey => timestamp_json(timestamp(Event)),
+               JsonMsgKey => Message,
+               JsonLevelKey => atom_to_binary(Level, utf8)},
+  Data = maps:merge(Fields, Envelope),
   [safe_json_encode(Data), $\n].
 
 %% Safe JSON encoding wrapper with original data
@@ -283,10 +341,8 @@ format_pretty_kv(Other, _IsColor) ->
   io_lib:format("~p", [Other]).
 
 format_level(Level, Config) ->
-  IsColor = maps:get(is_color, Config, false),
+  IsColor = maps:get(is_color, Config, false) =:= true,
   case Level of
-    undefined ->
-      gray(" [UNKN] ", IsColor);
     debug ->
       purple(" [DEBG] ", IsColor);
     info ->
@@ -302,13 +358,15 @@ format_level(Level, Config) ->
     alert ->
       " " ++ bright_red("[ALRT]", IsColor) ++ " ";
     emergency ->
-      " " ++ bright_red("[EMRG]", IsColor) ++ " "
+      " " ++ bright_red("[EMRG]", IsColor) ++ " ";
+    _ ->
+      gray(" [UNKN] ", IsColor)
   end.
 
 format_datastring(K, V, IsColor) when is_list(K), is_list(V) ->
   dim(io_lib:format("\n\t\t\t    ||- ~s: ~s", [K, V]), IsColor);
 format_datastring(K, V, IsColor) when is_binary(K), is_binary(V) ->
-  dim(io_lib:format("\n\t\t\t    ||- ~s: ~s", [K, V]), IsColor);
+  dim(["\n\t\t\t    ||- ", K, ": ", V], IsColor);
 format_datastring(K, V, IsColor) ->
   dim(io_lib:format("\n\t\t\t    ||- ~p: ~p", [K, V]), IsColor).
 
@@ -330,7 +388,7 @@ bold(Str, IsColor) ->
 dim(Str, IsColor) ->
   case IsColor of
     true ->
-      io_lib:format("\x1b[2m~s\x1b[0m", [Str]);
+      ["\x1b[2m", Str, "\x1b[0m"];
     false ->
       Str
   end.
@@ -392,13 +450,26 @@ bright_red(Str, IsColor) ->
   end.
 
 timestamp(Event) ->
-  Meta = maps:get(meta, Event, #{}),
-  TimeMicros = maps:get(time, Meta, erlang:system_time(microsecond)),
-    {{Year, Month, Day}, {Hour, Min, Sec}} = 
+  TimeMicros =
+    case Event of
+      #{meta := #{time := Time}} when is_integer(Time) ->
+        Time;
+      _ ->
+        erlang:system_time(microsecond)
+    end,
+  try
+    format_timestamp(TimeMicros)
+  catch
+    _:_ ->
+      format_timestamp(erlang:system_time(microsecond))
+  end.
+
+format_timestamp(TimeMicros) ->
+  {{Year, Month, Day}, {Hour, Min, Sec}} =
     calendar:system_time_to_local_time(TimeMicros, microsecond),
-    % Format as: 2025-10-11 01:18:16
-    io_lib:format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B", 
-                  [Year, Month, Day, Hour, Min, Sec]).
+  % Format as: 2025-10-11 01:18:16
+  io_lib:format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B",
+                [Year, Month, Day, Hour, Min, Sec]).
 
 
 timestamp_json(Timestamp) ->

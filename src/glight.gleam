@@ -132,7 +132,7 @@ pub fn debug(logger: LoggerContext, message: String) -> LoggerContext {
 @external(erlang, "glight_ffi", "configure")
 pub fn configure(transports: List(Transport)) -> Result(Nil, ConfigureError)
 
-@external(erlang, "logger", "log")
+@external(erlang, "glight_ffi", "log")
 fn erlang_log(level: LogLevel, message: Dict(String, String)) -> Nil
 
 /// Log a message to the Erlang logger at the given log level.

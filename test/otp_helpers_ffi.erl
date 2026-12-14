@@ -1,8 +1,13 @@
 -module(otp_helpers_ffi).
 
 -export([with_outputs/2, read_outputs/1, configuration/0, log_domain_error/1,
-         log_progress/1, without_primary_filters/1, crash/0, supervisor_failure/0,
+         log_progress/1, without_primary_filters/1,
+         with_primary_filter_default_stop/1, with_handler_domain_allowlist/2,
+         with_process_domain/2, with_process_report_cb/1,
+         observe_glight_report/2,
+         crash/0, supervisor_failure/0,
          metadata_keys/1, log_native/1, log_bad_unicode/0, malformed_event/0,
+         malformed_event_variant/1, format_with_config/2,
          render_native/1, format_event/1, decode_json/1, logger_state/0,
          catch_failure/1, remember_directory/1, remembered_directory/0,
          adding_handler/1, log/2, init/1, start_failing_child/0]).
@@ -10,7 +15,11 @@
 %% OTP fixtures only. Test cases, expectations, and assertions are in Gleam.
 with_outputs(Level, Fun) ->
   with_logger(fun() ->
-    TempRoot = case os:getenv("TMPDIR") of false -> "/tmp"; Root -> Root end,
+    TempRoot = case os:getenv("TMPDIR") of
+                 false -> "/tmp";
+                 "" -> "/tmp";
+                 Root -> Root
+               end,
     Dir = filename:join(TempRoot, "glight-otp-" ++ os:getpid() ++ "-" ++
                                  integer_to_list(erlang:unique_integer([positive]))),
     ok = file:make_dir(Dir),
@@ -84,6 +93,56 @@ without_primary_filters(Fun) ->
     ok = logger:set_primary_config(filters, Filters)
   end.
 
+with_primary_filter_default_stop(Fun) ->
+  #{filter_default := Default} = logger:get_primary_config(),
+  try
+    ok = logger:set_primary_config(filter_default, stop),
+    Fun()
+  after
+    ok = logger:set_primary_config(filter_default, Default)
+  end.
+
+with_handler_domain_allowlist(AllowedDomain, Fun) ->
+  DomainAtom = binary_to_atom(AllowedDomain, utf8),
+  AllowFilter = {allow_domain, {fun logger_filters:domain/2, {log, equal, [DomainAtom]}}},
+  Saved = [{Id, Default, Filters}
+           || #{id := Id, filter_default := Default, filters := Filters} <- output_handlers()],
+  try
+    lists:foreach(fun({Id, _Default, Filters}) ->
+                    ok = logger:update_handler_config(Id, #{filter_default => stop,
+                                                            filters => Filters ++ [AllowFilter]})
+                  end, Saved),
+    Fun()
+  after
+    lists:foreach(fun({Id, Default, Filters}) ->
+                    ok = logger:update_handler_config(Id, #{filter_default => Default,
+                                                            filters => Filters})
+                  end, Saved)
+  end.
+
+with_process_domain(Domain, Fun) ->
+  with_process_metadata(#{domain => [binary_to_atom(Domain, utf8)]}, Fun).
+
+with_process_report_cb(Fun) ->
+  with_process_metadata(#{report_cb => fun(_) -> {"process_cb_override", []} end}, Fun).
+
+with_process_metadata(Meta, Fun) ->
+  Prev = logger:get_process_metadata(),
+  try
+    logger:update_process_metadata(Meta),
+    Fun()
+  after
+    case Prev of
+      undefined -> logger:unset_process_metadata();
+      Map -> logger:set_process_metadata(Map)
+    end
+  end.
+
+observe_glight_report(ExpectedMsg, Fun) ->
+  Fun(),
+  event_with(fun(#{msg := {report, #{<<"msg">> := Msg}}}) -> Msg =:= ExpectedMsg;
+                (_) -> false end).
+
 crash() ->
   {Pid, Ref} = spawn_monitor(fun() ->
     Crash = proc_lib:spawn(fun() -> erlang:error({glight_crash_reason, nested_detail}) end),
@@ -128,6 +187,22 @@ emit_native(nested_report) ->
   logger:error(#{reason => {nested_reason, [one, #{two => three}]}});
 emit_native(proplist_report) -> logger:error([{reason, {proplist_reason, [nested]}}]);
 emit_native(nonbinary_message) -> logger:error(#{<<"msg">> => {nonbinary_msg, nested}});
+emit_native(native_string_map_envelope) ->
+  logger:error(#{<<"msg">> => <<"native_string_map">>,
+                 <<"level">> => <<"debug">>,
+                 <<"time">> => <<"1999-01-01 00:00:00">>});
+emit_native(binary_msg_nested_field) ->
+  logger:error(#{<<"msg">> => <<"nested_field_msg">>,
+                 <<"detail">> => {nested_tuple_detail, #{inner => 1}}});
+emit_native(binary_msg_non_json_key_and_list) ->
+  logger:error(#{<<"msg">> => <<"non_json_key_msg">>,
+                 {tuple, key} => [1, 2, 3]});
+emit_native(binary_msg_atom_key) ->
+  logger:error(#{<<"msg">> => <<"atom_key_msg">>, detail => atom_detail});
+emit_native(invalid_utf8_message) ->
+  logger:error(#{<<"msg">> => <<255, 0>>, <<"detail">> => <<"bad_msg_bytes">>});
+emit_native(invalid_utf8_field) ->
+  logger:error(#{<<"msg">> => <<"bad_field_bytes">>, <<"detail">> => <<255, 0>>});
 emit_native(callback_one) ->
   logger:error(#{<<"msg">> => <<"must_use_callback">>, detail => cb_detail},
                #{report_cb => fun(#{detail := D}) -> {"callback/1 ~p", [D]} end});
@@ -151,6 +226,35 @@ log_bad_unicode() ->
 malformed_event() ->
   #{level => error, msg => fallback_reason, meta => #{time => erlang:system_time(microsecond)}}.
 
+malformed_event_variant(missing_msg) ->
+  #{level => error, meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(missing_level) ->
+  #{msg => fallback_reason, meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(unsupported_level) ->
+  #{level => all, msg => {string, <<"all_level_msg">>},
+    meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(non_atom_level) ->
+  #{level => 123, msg => fallback_reason, meta => #{time => erlang:system_time(microsecond)}};
+malformed_event_variant(bad_meta) ->
+  #{level => error, msg => fallback_reason, meta => bad_meta};
+malformed_event_variant(bad_time) ->
+  #{level => error, msg => fallback_reason, meta => #{time => bad_time}};
+malformed_event_variant(out_of_range_time) ->
+  #{level => error, msg => fallback_reason,
+    meta => #{time => -9999999999999999999999}};
+malformed_event_variant(non_map_event) ->
+  bad_event.
+
+format_with_config(Event, Variant) ->
+  Config =
+    case Variant of
+      empty_config -> #{};
+      minimal_file_config -> #{target => file};
+      bad_color_config -> #{target => console, is_color => yes};
+      non_map_config -> bad_config
+    end,
+  to_utf8_binary(glight_ffi:format(Event, Config)).
+
 render_native(Event) ->
   try
     Rendered = logger_formatter:format(Event, #{template => [msg], single_line => false}),
@@ -163,8 +267,13 @@ render_native(Event) ->
 
 format_event(Event) ->
   [{maps:get(target, Config) =:= file,
-    iolist_to_binary(glight_ffi:format(Event, Config))}
+    to_utf8_binary(glight_ffi:format(Event, Config))}
    || #{formatter := {glight_ffi, Config}} <- output_handlers()].
+
+to_utf8_binary(Chardata) ->
+  case unicode:characters_to_binary(Chardata) of
+    Bin when is_binary(Bin) -> Bin
+  end.
 
 decode_json(Line) ->
   try jsx:decode(Line, [return_maps]) of

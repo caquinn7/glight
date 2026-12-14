@@ -81,6 +81,22 @@ pub type NativeMessage {
   /// Logs a report whose binary "msg" key contains a tuple. Tests verify that
   /// this takes the native report path instead of glight's string-message path.
   NonbinaryMessage
+  /// Logs a native string-only map containing `"msg"`, `"level"`, and `"time"`
+  /// keys to verify native reports are not misclassified as glight logs.
+  NativeStringMapEnvelope
+  /// Logs a report with a binary "msg" and a nested tuple/map field to verify
+  /// non-string values route to native formatting instead of being dropped.
+  BinaryMsgNestedField
+  /// Logs a report with a binary "msg", a tuple key, and a list value to verify
+  /// non-JSON keys/values route to native formatting instead of failing JSON encoding.
+  BinaryMsgNonJsonKeyAndList
+  /// Logs a report with a binary "msg" and an atom key to verify non-string
+  /// keys route to native formatting.
+  BinaryMsgAtomKey
+  /// Logs a report whose binary "msg" contains invalid UTF-8 bytes (`<<255, 0>>`).
+  InvalidUtf8Message
+  /// Logs a report with a valid binary "msg" and an invalid UTF-8 field value.
+  InvalidUtf8Field
   /// Logs a report with a one-argument metadata callback that renders
   /// `callback/1 cb_detail`, overriding the report's binary "msg" value.
   CallbackOne
@@ -132,6 +148,40 @@ pub fn log_progress(marker: String) -> Nil
 @external(erlang, "otp_helpers_ffi", "without_primary_filters")
 pub fn without_primary_filters(run: fn() -> a) -> a
 
+/// Runs the callback with primary `filter_default` temporarily set to `stop`.
+/// Returns its value and restores the previous `filter_default` even if the
+/// callback raises.
+@external(erlang, "otp_helpers_ffi", "with_primary_filter_default_stop")
+pub fn with_primary_filter_default_stop(run: fn() -> a) -> a
+
+/// Runs the callback with each glight handler configured to `filter_default =>
+/// stop` and a domain allowlist accepting only `[allowed_domain]`. Restores
+/// the previous handler filter settings afterwards.
+@external(erlang, "otp_helpers_ffi", "with_handler_domain_allowlist")
+pub fn with_handler_domain_allowlist(
+  allowed_domain: String,
+  run: fn() -> a,
+) -> a
+
+/// Runs the callback with process logger metadata temporarily set to
+/// `domain => [domain]`, restoring prior process metadata afterwards.
+@external(erlang, "otp_helpers_ffi", "with_process_domain")
+pub fn with_process_domain(domain: String, run: fn() -> a) -> a
+
+/// Runs the callback with an OTP `report_cb` in process logger metadata that
+/// renders `"process_cb_override"`, restoring prior process metadata afterwards.
+@external(erlang, "otp_helpers_ffi", "with_process_report_cb")
+pub fn with_process_report_cb(run: fn() -> a) -> a
+
+/// Runs the callback and returns the event seen by the non-glight observer
+/// handler whose report map has `<<"msg">> == expected_msg`.
+/// Requires an active `with_outputs` fixture.
+@external(erlang, "otp_helpers_ffi", "observe_glight_report")
+pub fn observe_glight_report(
+  expected_msg: String,
+  run: fn() -> a,
+) -> NativeEvent
+
 /// Triggers a real `proc_lib` crash with the reason `glight_crash_reason` and
 /// returns the captured event after the report and process exit.
 /// Requires an active `with_outputs` fixture to observe the report.
@@ -160,10 +210,40 @@ pub fn log_native(message: NativeMessage) -> Nil
 @external(erlang, "otp_helpers_ffi", "log_bad_unicode")
 pub fn log_bad_unicode() -> NativeEvent
 
+/// Malformed event shapes used to verify `glight_ffi:format/2` fallback safety.
+pub type MalformedEvent {
+  MissingMsg
+  MissingLevel
+  UnsupportedLevel
+  NonAtomLevel
+  BadMeta
+  BadTime
+  OutOfRangeTime
+  NonMapEvent
+}
+
+/// Incomplete or invalid formatter config shapes used to verify fallback safety.
+pub type MalformedConfig {
+  EmptyConfig
+  MinimalFileConfig
+  BadColorConfig
+  NonMapConfig
+}
+
 /// Builds an error event with an invalid message shape that makes OTP's
 /// formatter raise. The event is returned without being logged.
 @external(erlang, "otp_helpers_ffi", "malformed_event")
 pub fn malformed_event() -> NativeEvent
+
+/// Builds a malformed event fixture for testing formatter fallback resilience.
+/// The event is returned without being logged.
+@external(erlang, "otp_helpers_ffi", "malformed_event_variant")
+pub fn malformed_event_variant(variant: MalformedEvent) -> NativeEvent
+
+/// Formats an event directly with `glight_ffi:format/2` using a malformed or
+/// incomplete formatter config fixture.
+@external(erlang, "otp_helpers_ffi", "format_with_config")
+pub fn format_with_config(event: NativeEvent, config: MalformedConfig) -> String
 
 /// Renders an event with OTP's message-only, multiline formatter and converts
 /// the result to UTF-8. Returns an error description if formatting raises or

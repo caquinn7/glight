@@ -168,7 +168,7 @@ pub fn otp_failure_domains_pass_and_progress_reports_are_suppressed_test() {
 
   assert primary.level == glight.Debug
   assert primary.default_action == "log"
-  assert list.contains(primary.filter_names, "progress_filter")
+  assert primary.filter_names == ["progress_filter"]
   assert !list.contains(primary.filter_names, "domain")
   assert list.length(handlers) == 3
 
@@ -201,6 +201,129 @@ pub fn otp_failure_domains_pass_and_progress_reports_are_suppressed_test() {
   |> list.each(fn(text) {
     let logs = parse_json_lines(text)
     assert list.length(logs) == 2
+  })
+}
+
+pub fn glight_origin_tag_isolates_native_maps_and_process_callbacks_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  let observed =
+    otp_helpers.with_process_report_cb(fn() {
+      otp_helpers.observe_glight_report("isolated_glight_report", fn() {
+        glight.logger()
+        |> glight.with("request_id", "req-99")
+        |> glight.info("isolated_glight_report")
+      })
+    })
+
+  assert !list.contains(
+    otp_helpers.metadata_keys(observed),
+    "glight_report_without_callback",
+  )
+
+  let assert Ok(rendered_by_otp) = otp_helpers.render_native(observed)
+  assert_contains(rendered_by_otp, "isolated_glight_report")
+  assert_contains(rendered_by_otp, "req-99")
+  assert_absent(rendered_by_otp, "process_cb_override")
+
+  otp_helpers.log_native(otp_helpers.NativeStringMapEnvelope)
+  otp_helpers.log_native(otp_helpers.DefaultCallback)
+
+  let output = otp_helpers.read_outputs(fixture)
+  output
+  |> all_outputs
+  |> list.each(assert_absent(_, "process_cb_override"))
+
+  assert_contains(output.console, "[INFO] isolated_glight_report")
+  assert_contains(output.console, "||- request_id: req-99")
+  assert_contains(output.console, "native_string_map")
+  assert_contains(output.console, "explicit_default_callback")
+  assert_contains(output.console, "cb_detail")
+
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let assert [structured, native_map, native_cb] = parse_json_lines(text)
+    assert_keys(structured, ["level", "msg", "request_id", "time"])
+    assert json_field(structured, "level") == "info"
+    assert json_field(structured, "msg") == "isolated_glight_report"
+    assert json_field(structured, "request_id") == "req-99"
+
+    assert_keys(native_map, ["level", "msg", "time"])
+    assert json_field(native_map, "level") == "error"
+    let native_time = json_field(native_map, "time")
+    assert native_time != "1999-01-01 00:00:00"
+    assert_timestamp(native_time)
+    let native_msg = json_field(native_map, "msg")
+    assert_contains(native_msg, "native_string_map")
+    assert_contains(native_msg, "debug")
+
+    assert_keys(native_cb, ["level", "msg", "time"])
+    native_cb
+    |> json_field("msg")
+    |> assert_contains("explicit_default_callback")
+  })
+}
+
+pub fn primary_filter_default_stop_suppresses_glight_reports_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  otp_helpers.with_primary_filter_default_stop(fn() {
+    glight.logger()
+    |> glight.with("scope", "stopped")
+    |> glight.info("stopped_glight_report")
+
+    otp_helpers.log_native(otp_helpers.BinaryString("stopped_native_string"))
+  })
+
+  let output = otp_helpers.read_outputs(fixture)
+  output
+  |> all_outputs
+  |> list.each(fn(text) {
+    assert text == ""
+  })
+}
+
+pub fn handler_filter_default_stop_allowlist_blocks_unmatched_glight_reports_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  otp_helpers.with_handler_domain_allowlist("allowed_app", fn() {
+    otp_helpers.with_process_domain("blocked_app", fn() {
+      glight.logger()
+      |> glight.with("scope", "blocked")
+      |> glight.info("blocked_domain_msg")
+    })
+
+    glight.logger()
+    |> glight.info("default_domain_msg")
+
+    otp_helpers.with_process_domain("allowed_app", fn() {
+      glight.logger()
+      |> glight.with("scope", "allowlist")
+      |> glight.info("allowed_domain_msg")
+    })
+  })
+
+  let output = otp_helpers.read_outputs(fixture)
+  output
+  |> all_outputs
+  |> list.each(fn(text) {
+    assert_absent(text, "blocked_domain_msg")
+    assert_absent(text, "default_domain_msg")
+    assert_contains(text, "allowed_domain_msg")
+  })
+
+  assert_contains(output.console, "[INFO] allowed_domain_msg")
+  assert_contains(output.console, "||- scope: allowlist")
+
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let assert [log] = parse_json_lines(text)
+    assert_keys(log, ["level", "msg", "scope", "time"])
+    assert json_field(log, "level") == "info"
+    assert json_field(log, "msg") == "allowed_domain_msg"
+    assert json_field(log, "scope") == "allowlist"
   })
 }
 
@@ -250,7 +373,7 @@ pub fn native_messages_preserve_unicode_and_render_erlang_terms_test() {
     ),
     NativeCase(
       otp_helpers.NestedFormat(unicode),
-      Contains("format reason={nested,"),
+      Exact("format reason={nested,[one,#{two => three}]}\n" <> unicode),
     ),
     NativeCase(otp_helpers.NestedReport, Contains("nested_reason")),
     NativeCase(otp_helpers.ProplistReport, Contains("proplist_reason")),
@@ -294,6 +417,85 @@ pub fn native_reports_honor_metadata_callbacks_test() {
   |> list.each(assert_absent(_, "must_use_callback"))
 }
 
+pub fn non_glight_binary_msg_reports_route_to_native_formatter_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  let cases = [
+    #(otp_helpers.BinaryMsgNestedField, [
+      "nested_field_msg",
+      "nested_tuple_detail",
+      "inner",
+    ]),
+    #(otp_helpers.BinaryMsgNonJsonKeyAndList, [
+      "non_json_key_msg",
+      "{tuple,key}",
+      "[1,2,3]",
+    ]),
+    #(otp_helpers.BinaryMsgAtomKey, ["atom_key_msg", "atom_detail"]),
+    #(otp_helpers.InvalidUtf8Message, ["bad_msg_bytes", "<<255,0>>"]),
+    #(otp_helpers.InvalidUtf8Field, ["bad_field_bytes", "<<255,0>>"]),
+  ]
+
+  cases
+  |> list.each(fn(test_case) { otp_helpers.log_native(test_case.0) })
+
+  glight.logger()
+  |> glight.with("note", "café 🌍")
+  |> glight.info("hello λ")
+
+  glight.set_is_color(True)
+  glight.logger()
+  |> glight.with("note", "café 🌍")
+  |> glight.info("colored λ")
+
+  let output = otp_helpers.read_outputs(fixture)
+
+  output
+  |> all_outputs
+  |> list.each(fn(text) {
+    assert_absent(text, "FORMATTER ERROR")
+    assert_absent(text, "JSON encoding failed")
+  })
+
+  cases
+  |> list.each(fn(test_case) {
+    test_case.1
+    |> list.each(assert_contains(output.console, _))
+  })
+  assert_contains(output.console, "[INFO] hello λ")
+  assert_contains(output.console, "||- note: café 🌍")
+  assert_contains(output.console, "colored λ")
+
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let logs = parse_json_lines(text)
+    assert list.length(logs) == 7
+
+    let native_logs = list.take(logs, 5)
+    list.zip(native_logs, cases)
+    |> list.each(fn(pair) {
+      let #(log, #(_message, expected_parts)) = pair
+      assert_keys(log, ["level", "msg", "time"])
+      assert json_field(log, "level") == "error"
+      log
+      |> json_field("time")
+      |> assert_timestamp
+      let msg = json_field(log, "msg")
+      expected_parts
+      |> list.each(assert_contains(msg, _))
+    })
+
+    let assert [plain_utf8, colored_utf8] = list.drop(logs, 5)
+    assert_keys(plain_utf8, ["level", "msg", "note", "time"])
+    assert json_field(plain_utf8, "msg") == "hello λ"
+    assert json_field(plain_utf8, "note") == "café 🌍"
+    assert_keys(colored_utf8, ["level", "msg", "note", "time"])
+    assert json_field(colored_utf8, "msg") == "colored λ"
+    assert json_field(colored_utf8, "note") == "café 🌍"
+  })
+}
+
 pub fn structured_messages_preserve_custom_json_keys_and_fields_test() {
   use fixture <- otp_helpers.with_outputs(glight.Debug)
   set_custom_json_keys("severity")
@@ -324,6 +526,47 @@ pub fn structured_messages_preserve_custom_json_keys_and_fields_test() {
     log
     |> json_field("ts")
     |> assert_timestamp
+  })
+}
+
+pub fn json_envelope_keys_take_precedence_over_user_fields_test() {
+  use fixture <- otp_helpers.with_outputs(glight.Debug)
+
+  glight.logger()
+  |> glight.with("level", "debug")
+  |> glight.with("time", "1999-01-01 00:00:00")
+  |> glight.with("request_id", "r1")
+  |> glight.error("real_default_error")
+
+  set_custom_json_keys("severity")
+  glight.logger()
+  |> glight.with("severity", "debug")
+  |> glight.with("ts", "1999-01-01 00:00:00")
+  |> glight.with("message", "spoofed_message")
+  |> glight.with("request_id", "r2")
+  |> glight.error("real_custom_error")
+
+  let output = otp_helpers.read_outputs(fixture)
+  output
+  |> json_outputs
+  |> list.each(fn(text) {
+    let assert [default_log, custom_log] = parse_json_lines(text)
+
+    assert_keys(default_log, ["level", "msg", "request_id", "time"])
+    assert json_field(default_log, "level") == "error"
+    assert json_field(default_log, "msg") == "real_default_error"
+    assert json_field(default_log, "request_id") == "r1"
+    let default_time = json_field(default_log, "time")
+    assert default_time != "1999-01-01 00:00:00"
+    assert_timestamp(default_time)
+
+    assert_keys(custom_log, ["message", "request_id", "severity", "ts"])
+    assert json_field(custom_log, "severity") == "error"
+    assert json_field(custom_log, "message") == "real_custom_error"
+    assert json_field(custom_log, "request_id") == "r2"
+    let custom_time = json_field(custom_log, "ts")
+    assert custom_time != "1999-01-01 00:00:00"
+    assert_timestamp(custom_time)
   })
 }
 
@@ -381,6 +624,76 @@ pub fn formatter_exceptions_preserve_diagnostic_text_and_json_format_test() {
       }
     }
   })
+}
+
+pub fn malformed_events_and_configs_do_not_crash_formatter_fallback_test() {
+  use _fixture <- otp_helpers.with_outputs(glight.Debug)
+  set_custom_json_keys("severity")
+
+  let event_cases = [
+    #(otp_helpers.MissingMsg, "[EROR] ", "error", "undefined"),
+    #(otp_helpers.MissingLevel, "[UNKN] ", "unknown", "fallback_reason"),
+    #(otp_helpers.UnsupportedLevel, "[UNKN] ", "all", "all_level_msg"),
+    #(otp_helpers.NonAtomLevel, "[UNKN] ", "unknown", "fallback_reason"),
+    #(otp_helpers.BadMeta, "[EROR] ", "error", "fallback_reason"),
+    #(otp_helpers.BadTime, "[EROR] ", "error", "fallback_reason"),
+    #(otp_helpers.OutOfRangeTime, "[EROR] ", "error", "fallback_reason"),
+    #(otp_helpers.NonMapEvent, "[UNKN] ", "unknown", "bad_event"),
+  ]
+
+  event_cases
+  |> list.each(fn(event_case) {
+    let #(variant, console_level, json_level, expected_msg) = event_case
+    let formatted_outputs =
+      variant
+      |> otp_helpers.malformed_event_variant
+      |> otp_helpers.format_event
+
+    assert list.length(formatted_outputs) == 3
+
+    formatted_outputs
+    |> list.each(fn(formatted_output) {
+      let #(is_json, text) = formatted_output
+      case is_json {
+        True -> {
+          let assert [log] = parse_json_lines(text)
+          assert_keys(log, ["message", "severity", "ts"])
+          assert json_field(log, "severity") == json_level
+          assert json_field(log, "message") == expected_msg
+          log
+          |> json_field("ts")
+          |> assert_timestamp
+        }
+        False -> {
+          assert_contains(text, console_level)
+          assert_contains(text, expected_msg)
+        }
+      }
+    })
+  })
+
+  let malformed = otp_helpers.malformed_event()
+
+  [
+    otp_helpers.EmptyConfig,
+    otp_helpers.BadColorConfig,
+    otp_helpers.NonMapConfig,
+  ]
+  |> list.each(fn(config) {
+    let text = otp_helpers.format_with_config(malformed, config)
+    assert_contains(text, "[EROR] ")
+    assert_contains(text, "fallback_reason")
+  })
+
+  let file_text =
+    otp_helpers.format_with_config(malformed, otp_helpers.MinimalFileConfig)
+  let assert [file_log] = parse_json_lines(file_text)
+  assert_keys(file_log, ["level", "msg", "time"])
+  assert json_field(file_log, "level") == "error"
+  assert json_field(file_log, "msg") == "fallback_reason"
+  file_log
+  |> json_field("time")
+  |> assert_timestamp
 }
 
 pub fn assertion_failures_restore_logger_state_and_remove_files_test() {
