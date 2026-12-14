@@ -10,7 +10,12 @@
 with_fixture(Fun) ->
   Primary = logger:get_primary_config(),
   Handlers = logger:get_handler_config(),
-  TempRoot = case os:getenv("TMPDIR") of false -> "/tmp"; Root -> Root end,
+  TempRoot = filename:absname(
+               case os:getenv("TMPDIR") of
+                 false -> "/tmp";
+                 "" -> "/tmp";
+                 Root -> Root
+               end),
   Dir = filename:join(TempRoot, "glight-config-" ++ os:getpid() ++ "-" ++
                                integer_to_list(erlang:unique_integer([positive]))),
   ok = file:make_dir(Dir),
@@ -39,9 +44,12 @@ handlers() ->
    || H = #{id := Id, module := logger_std_h, level := Level,
             formatter := {glight_ffi, _}} <- logger:get_handler_config()].
 
-transport(#{formatter := {glight_ffi, #{target := console}}}) -> console;
-transport(#{config := #{type := standard_io}}) -> console_json;
-transport(#{config := #{type := file, file := Path}}) ->
+transport(#{config := #{type := standard_io},
+            formatter := {glight_ffi, #{target := console}}}) -> console;
+transport(#{config := #{type := standard_io},
+            formatter := {glight_ffi, #{target := file}}}) -> console_json;
+transport(#{config := #{type := file, file := Path},
+            formatter := {glight_ffi, #{target := file}}}) ->
   {file, unicode:characters_to_binary(Path)}.
 
 handler_ids() -> [atom_to_binary(Id, utf8) || Id <- logger:get_handler_ids()].
